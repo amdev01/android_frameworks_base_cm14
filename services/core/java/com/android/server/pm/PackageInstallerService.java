@@ -244,7 +244,33 @@ public class PackageInstallerService extends IPackageInstaller.Stub {
     }
 
     public void systemReady() {
-        mAppOps = mContext.getSystemService(AppOpsManager.class);
+        // Class lookup of AppOpsManager returns null from the system context on
+        // this tree, which makes getMySessions() NPE. F-Droid and Aurora call
+        // that during startup. The string service name resolves.
+        mAppOps = (AppOpsManager) mContext.getSystemService(Context.APP_OPS_SERVICE);
+    }
+
+    private void checkCallerPackage(int callingUid, String packageName) {
+        if (packageName == null) {
+            throw new IllegalArgumentException("packageName is null");
+        }
+        if (mAppOps == null) {
+            mAppOps = (AppOpsManager) mContext.getSystemService(Context.APP_OPS_SERVICE);
+        }
+        if (mAppOps != null) {
+            mAppOps.checkPackage(callingUid, packageName);
+            return;
+        }
+        final String[] pkgs = mPm.getPackagesForUid(callingUid);
+        if (pkgs != null) {
+            for (String pkg : pkgs) {
+                if (packageName.equals(pkg)) {
+                    return;
+                }
+            }
+        }
+        throw new SecurityException(
+                "Package " + packageName + " does not belong to " + callingUid);
     }
 
     private void reconcileStagesLocked(String volumeUuid, boolean isEphemeral) {
@@ -587,7 +613,7 @@ public class PackageInstallerService extends IPackageInstaller.Stub {
             params.installFlags |= PackageManager.INSTALL_FROM_ADB;
 
         } else {
-            mAppOps.checkPackage(callingUid, installerPackageName);
+            checkCallerPackage(callingUid, installerPackageName);
 
             params.installFlags &= ~PackageManager.INSTALL_FROM_ADB;
             params.installFlags &= ~PackageManager.INSTALL_ALL_USERS;
@@ -851,7 +877,7 @@ public class PackageInstallerService extends IPackageInstaller.Stub {
     @Override
     public ParceledListSlice<SessionInfo> getMySessions(String installerPackageName, int userId) {
         mPm.enforceCrossUserPermission(Binder.getCallingUid(), userId, true, false, "getMySessions");
-        mAppOps.checkPackage(Binder.getCallingUid(), installerPackageName);
+        checkCallerPackage(Binder.getCallingUid(), installerPackageName);
 
         final List<SessionInfo> result = new ArrayList<>();
         synchronized (mSessions) {
@@ -872,7 +898,7 @@ public class PackageInstallerService extends IPackageInstaller.Stub {
         final int callingUid = Binder.getCallingUid();
         mPm.enforceCrossUserPermission(callingUid, userId, true, true, "uninstall");
         if ((callingUid != Process.SHELL_UID) && (callingUid != Process.ROOT_UID)) {
-            mAppOps.checkPackage(callingUid, callerPackageName);
+            checkCallerPackage(callingUid, callerPackageName);
         }
 
         // Check whether the caller is device owner, in which case we do it silently.
